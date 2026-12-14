@@ -1,0 +1,9 @@
+# Override: local Grafana uses the read-only role session that scripts/grafana-local-creds.sh writes.
+# Usage (from grafana/):
+#   ../scripts/grafana-local-creds.sh
+#   docker compose -f docker-compose.yml -f docker-compose.session.yml up -d --force-recreate
+services:
+  grafana:
+    env_file:
+      - path: .aws-readonly-session.env   # required: without it Grafana would have no credentials at all
+        required: true

@@ -1,0 +1,36 @@
+# Local Grafana for trying the ses-monitor dashboard. Listens on 127.0.0.1 only.
+# Usage:
+#   export GRAFANA_ADMIN_PASSWORD=...            # choose one; never commit it
+#   export SES_MONITOR_GRAFANA_ROLE_ARN=...      # base stack output GrafanaRoleArn
+#   export SES_MONITOR_GRAFANA_EXTERNAL_ID=...   # only if the base stack sets GrafanaExternalId
+#   export SES_MONITOR_REGION=us-west-2
+#   ../scripts/grafana-local-creds.sh            # writes .aws-readonly-session.env: a session of the read-only role
+#   docker compose -f docker-compose.yml -f docker-compose.session.yml up -d   ->  http://127.0.0.1:3000
+#   (rerun both lines when the one-hour session expires: the container reads the file only when it is created)
+# Without hourly credential refresh: IAM Roles Anywhere, see docker-compose.rolesanywhere.yml.
+# This file alone holds no credentials, and the EC2 metadata fallback is off, so Grafana never queries with an
+# identity you did not choose.
+services:
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-12.3.0}
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
+      GF_PLUGINS_PREINSTALL: grafana-athena-datasource
+      GF_INSTALL_PLUGINS: grafana-athena-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # the session file (docker-compose.session.yml) is already the read-only role: no further assume;
+      # docker-compose.rolesanywhere.yml sets it to the read-only role
+      SES_MONITOR_ASSUME_ROLE_ARN: ""
+      SES_MONITOR_GRAFANA_EXTERNAL_ID: ${SES_MONITOR_GRAFANA_EXTERNAL_ID:-}
+      SES_MONITOR_REGION: ${SES_MONITOR_REGION:?set SES_MONITOR_REGION}
+      SES_MONITOR_WORKGROUP: ${SES_MONITOR_WORKGROUP:-ses-monitor-grafana}
+      SES_MONITOR_DATABASE: ${SES_MONITOR_DATABASE:-ses_monitor}
+      AWS_EC2_METADATA_DISABLED: "true"
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+      - ./data:/var/lib/grafana

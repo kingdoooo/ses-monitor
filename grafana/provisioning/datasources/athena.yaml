@@ -1,0 +1,16 @@
+apiVersion: 1
+datasources:
+  - name: ses-monitor Athena
+    uid: ses-monitor-athena
+    type: grafana-athena-datasource
+    isDefault: true
+    jsonData:
+      authType: default            # AWS SDK default chain: .aws-session.env, or credential_process (Roles Anywhere)
+      # Empty in session mode (.aws-session.env already holds the read-only role); the read-only role ARN with
+      # Roles Anywhere, whose role then assumes it.
+      assumeRoleArn: ${SES_MONITOR_ASSUME_ROLE_ARN}
+      externalId: ${SES_MONITOR_GRAFANA_EXTERNAL_ID}   # base stack GrafanaExternalId, if set
+      defaultRegion: ${SES_MONITOR_REGION}
+      catalog: AwsDataCatalog
+      database: ${SES_MONITOR_DATABASE}
+      workgroup: ${SES_MONITOR_WORKGROUP}

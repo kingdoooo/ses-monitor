@@ -1,0 +1,11 @@
+*.log
+.DS_Store
+.venv/
+__pycache__/
+dist/
+grafana/.aws-session.env*
+grafana/data/
+.handoff/
+.playwright-mcp/
+grafana/.rolesanywhere/
+grafana/.aws-readonly-session.env*

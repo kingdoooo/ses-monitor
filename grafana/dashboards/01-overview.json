@@ -1,0 +1,931 @@
+{
+  "title": "ses-monitor 1 · 总览",
+  "uid": "ses-monitor-overview",
+  "tags": [
+    "ses-monitor",
+    "ses-monitor-tab"
+  ],
+  "timezone": "utc",
+  "time": {
+    "from": "now-28d/d",
+    "to": "now-1d/d"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "ses-monitor-tab"
+      ],
+      "asDropdown": false,
+      "keepTime": true,
+      "includeVars": true,
+      "title": "ses-monitor"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS",
+        "label": "Athena data source",
+        "type": "datasource",
+        "query": "grafana-athena-datasource"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "## SES 送达健康总览\n**整体送达健康吗？要不要现在处理？**　数据：VDM 每日导出（全账号）· 日期为 UTC"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "所选期间发送 / 送达",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 6,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338CED"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "发送"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivered"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "送达"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT sum(send_volume) AS sends, sum(delivery_volume) AS delivered,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "sends",
+                "delivered"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "超线天数（所选期间）",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 6,
+        "h": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "b_alarm"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "退信率 ≥ 告警线 4%"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "b_review"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "退信率 ≥ 审查线 5%"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "c_alarm"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "投诉率 ≥ 告警线 0.08%"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "c_review"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "投诉率 ≥ 审查线 0.1%"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "b_alarm"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#FBB315",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "c_alarm"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#FBB315",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "b_review"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#DC3C3D",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "c_review"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#DC3C3D",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "justifyMode": "center",
+        "orientation": "horizontal"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dt, sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS br,\n         sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS cr\n  FROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') GROUP BY dt)\nSELECT count_if(br >= 0.04) AS b_alarm, count_if(br >= 0.05) AS b_review,\n       count_if(cr >= 0.0008) AS c_alarm, count_if(cr >= 0.001) AS c_review\nFROM d",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "发送量 · 昨天",
+      "gridPos": {
+        "x": 6,
+        "y": 3,
+        "w": 5,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "发送"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends_change"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "与前一天比"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends_change"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dt, sum(send_volume) AS s, sum(delivery_volume) / nullif(sum(send_volume), 0) AS dr\n  FROM vdm_metrics WHERE dim = 'isp' AND dt IN ($__rawTimeTo('yyyy-MM-dd'), date_format(date_add('day', -1, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')) GROUP BY dt)\nSELECT max(if(dt = $__rawTimeTo('yyyy-MM-dd'), s)) AS sends,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), s)) / nullif(max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), s)), 0) - 1 AS sends_change,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), dr)) AS delivery_rate,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), dr)) - max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), dr)) AS delivery_change\nFROM d",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "时间范围的最后一天，与前一天比",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "sends",
+                "sends_change"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "送达率 · 昨天",
+      "gridPos": {
+        "x": 11,
+        "y": 3,
+        "w": 5,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivery_rate"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "送达率"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivery_change"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "与前一天比"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dt, sum(send_volume) AS s, sum(delivery_volume) / nullif(sum(send_volume), 0) AS dr\n  FROM vdm_metrics WHERE dim = 'isp' AND dt IN ($__rawTimeTo('yyyy-MM-dd'), date_format(date_add('day', -1, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')) GROUP BY dt)\nSELECT max(if(dt = $__rawTimeTo('yyyy-MM-dd'), s)) AS sends,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), s)) / nullif(max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), s)), 0) - 1 AS sends_change,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), dr)) AS delivery_rate,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), dr)) - max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), dr)) AS delivery_change\nFROM d",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "与前一天比，单位是百分点",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "delivery_rate",
+                "delivery_change"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "gauge",
+      "title": "退信率 · 所选期间",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 4,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#0AAC23",
+                "value": null
+              },
+              {
+                "color": "#FBB315",
+                "value": 0.04
+              },
+              {
+                "color": "#DC3C3D",
+                "value": 0.05
+              }
+            ]
+          },
+          "min": 0,
+          "max": 0.1,
+          "decimals": 3
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT sum(send_volume) AS sends, sum(delivery_volume) AS delivered,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "表盘中点 = SES 审查线 5%",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "bounce_rate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "gauge",
+      "title": "投诉率 · 所选期间",
+      "gridPos": {
+        "x": 20,
+        "y": 3,
+        "w": 4,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#0AAC23",
+                "value": null
+              },
+              {
+                "color": "#FBB315",
+                "value": 0.0008
+              },
+              {
+                "color": "#DC3C3D",
+                "value": 0.001
+              }
+            ]
+          },
+          "min": 0,
+          "max": 0.002,
+          "decimals": 3
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT sum(send_volume) AS sends, sum(delivery_volume) AS delivered,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "表盘中点 = SES 审查线 0.1%",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "complaint_rate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "每日发送量",
+      "gridPos": {
+        "x": 6,
+        "y": 9,
+        "w": 18,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338CED"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT date_parse(dt, '%Y-%m-%d') AS time,\n       sum(send_volume) AS sends,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\nGROUP BY dt ORDER BY dt",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "sends"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "每日退信率",
+      "gridPos": {
+        "x": 6,
+        "y": 15,
+        "w": 9,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "axisSoftMax": 0.06
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "#FBB315",
+                "value": 0.04
+              },
+              {
+                "color": "#DC3C3D",
+                "value": 0.05
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT date_parse(dt, '%Y-%m-%d') AS time,\n       sum(send_volume) AS sends,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\nGROUP BY dt ORDER BY dt",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "硬退信 / 发送。虚线：告警 4%（黄）、SES 审查线 5%（红）",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "bounce_rate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "每日投诉率",
+      "gridPos": {
+        "x": 15,
+        "y": 15,
+        "w": 9,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "dashed"
+            },
+            "axisSoftMax": 0.0012
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "#FBB315",
+                "value": 0.0008
+              },
+              {
+                "color": "#DC3C3D",
+                "value": 0.001
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT date_parse(dt, '%Y-%m-%d') AS time,\n       sum(send_volume) AS sends,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = 'isp' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\nGROUP BY dt ORDER BY dt",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "投诉 / 可反馈的送达。虚线：告警 0.08%（黄）、SES 审查线 0.1%（红）",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "complaint_rate"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "description": "Data: VDM daily exports (all mail, simulator excluded) and SES events via Firehose (configured configuration sets only). Days are UTC."
+}

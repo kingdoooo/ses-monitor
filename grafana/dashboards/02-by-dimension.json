@@ -1,0 +1,785 @@
+{
+  "title": "ses-monitor 2 · 分维度",
+  "uid": "ses-monitor-by-dimension",
+  "tags": [
+    "ses-monitor",
+    "ses-monitor-tab"
+  ],
+  "timezone": "utc",
+  "time": {
+    "from": "now-28d/d",
+    "to": "now-1d/d"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "ses-monitor-tab"
+      ],
+      "asDropdown": false,
+      "keepTime": true,
+      "includeVars": true,
+      "title": "ses-monitor"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS",
+        "label": "Athena data source",
+        "type": "datasource",
+        "query": "grafana-athena-datasource"
+      },
+      {
+        "name": "dim",
+        "label": "维度",
+        "type": "custom",
+        "query": "isp,identity,configuration-set",
+        "current": {
+          "text": "isp",
+          "value": "isp"
+        },
+        "options": [
+          {
+            "text": "isp",
+            "value": "isp",
+            "selected": true
+          },
+          {
+            "text": "identity",
+            "value": "identity",
+            "selected": false
+          },
+          {
+            "text": "configuration-set",
+            "value": "configuration-set",
+            "selected": false
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "## 分维度定位\n**问题出在哪个 ISP、发件身份或 configuration set？**　数据：VDM 每日导出（全账号）· 上方 dim 变量选择排名表和周表的维度"
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "ISP：退信率上升最多（昨天比前一天）",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "minWidth": 70
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "ISP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "前一天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "昨天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "变化"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dim_value, dt, sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS br\n  FROM vdm_metrics WHERE dim = 'isp' AND dt IN ($__rawTimeTo('yyyy-MM-dd'), date_format(date_add('day', -1, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')) GROUP BY 1, 2)\nSELECT dim_value AS name, max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS before, max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) AS yesterday,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) - max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS change\nFROM d GROUP BY 1 HAVING max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) IS NOT NULL\nORDER BY change DESC NULLS LAST LIMIT 3",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "发件身份：退信率上升最多（昨天比前一天）",
+      "gridPos": {
+        "x": 8,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "minWidth": 70
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "发件身份"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "前一天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "昨天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "变化"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dim_value, dt, sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS br\n  FROM vdm_metrics WHERE dim = 'identity' AND dt IN ($__rawTimeTo('yyyy-MM-dd'), date_format(date_add('day', -1, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')) GROUP BY 1, 2)\nSELECT dim_value AS name, max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS before, max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) AS yesterday,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) - max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS change\nFROM d GROUP BY 1 HAVING max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) IS NOT NULL\nORDER BY change DESC NULLS LAST LIMIT 3",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "configuration set：退信率上升最多（昨天比前一天）",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 8,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "minWidth": 70
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "configuration set"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "前一天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "昨天"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "变化"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "before"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "yesterday"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "change"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  SELECT dim_value, dt, sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS br\n  FROM vdm_metrics WHERE dim = 'configuration-set' AND dt IN ($__rawTimeTo('yyyy-MM-dd'), date_format(date_add('day', -1, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')) GROUP BY 1, 2)\nSELECT dim_value AS name, max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS before, max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) AS yesterday,\n       max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) - max(if(dt <> $__rawTimeTo('yyyy-MM-dd'), br)) AS change\nFROM d GROUP BY 1 HAVING max(if(dt = $__rawTimeTo('yyyy-MM-dd'), br)) IS NOT NULL\nORDER BY change DESC NULLS LAST LIMIT 3",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "排名（按发送量）",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "$dim"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "发送量"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivery_rate"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "送达率"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bounce_rate"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "退信率"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "soft_bounce_rate"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "软退信率"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "complaint_rate"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "投诉率"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivery_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bounce_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "soft_bounce_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "complaint_rate"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "sends"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338CED"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bounce_rate"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#FBB315",
+                      "value": 0.04
+                    },
+                    {
+                      "color": "#DC3C3D",
+                      "value": 0.05
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "complaint_rate"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "#0AAC23",
+                      "value": null
+                    },
+                    {
+                      "color": "#FBB315",
+                      "value": 0.0008
+                    },
+                    {
+                      "color": "#DC3C3D",
+                      "value": 0.001
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT dim_value AS name, sum(send_volume) AS sends,\n       sum(delivery_volume) / nullif(sum(send_volume), 0) AS delivery_rate,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate,\n       sum(transient_bounce_volume) / nullif(sum(send_volume), 0) AS soft_bounce_rate,\n       sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0) AS complaint_rate\nFROM vdm_metrics WHERE dim = '$dim' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\nGROUP BY dim_value HAVING sum(send_volume) > 0 ORDER BY sends DESC LIMIT 50",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "status-history",
+      "title": "每周退信率（发送量前 10）",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#0AAC23",
+                "value": null
+              },
+              {
+                "color": "#FBB315",
+                "value": 0.04
+              },
+              {
+                "color": "#DC3C3D",
+                "value": 0.05
+              }
+            ]
+          },
+          "displayName": "${__field.labels.metric}"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "always",
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "SELECT date_trunc('week', date_parse(dt, '%Y-%m-%d')) AS time, dim_value AS metric,\n       sum(permanent_bounce_volume) / nullif(sum(send_volume), 0) AS bounce_rate\nFROM vdm_metrics WHERE dim = '$dim' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n  AND dim_value IN (SELECT dim_value FROM vdm_metrics WHERE dim = '$dim' AND dt BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n                    GROUP BY dim_value HAVING sum(send_volume) > 0 ORDER BY sum(send_volume) DESC LIMIT 10)\nGROUP BY 1, 2 ORDER BY 1",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "颜色：绿 = 低于告警线，黄 = 告警线到审查线之间，红 = 超过 SES 审查线；周从周一开始（UTC）",
+      "transformations": [
+        {
+          "id": "prepareTimeSeries",
+          "options": {
+            "format": "multi"
+          }
+        }
+      ]
+    }
+  ],
+  "description": "Data: VDM daily exports (all mail, simulator excluded) and SES events via Firehose (configured configuration sets only). Days are UTC."
+}

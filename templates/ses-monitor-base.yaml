@@ -1,0 +1,1260 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::LanguageExtensions
+Description: >-
+  ses-monitor base stack (deploy in the SES sending account and Region). Collects SES
+  event publishing data via Firehose and daily Virtual Deliverability Manager (VDM)
+  exports into a private S3 bucket, exposes them as Athena tables with saved queries,
+  sends a daily HTML report with SES, and alarms on account bounce and complaint
+  rates. Optional read-only roles for Grafana and Amazon Quick. All dates are UTC.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    ref: docs/design.md
+    must:
+      - Each data type owns one top-level S3 prefix; no Athena table LOCATION may contain another prefix (a root-level table silently mixes files).
+      - VDM export jobs must run one at a time (LimitExceededException otherwise).
+      - Never modify sending identities or their default configuration set.
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "SES event collection" }
+        Parameters: [ConfigurationSetNames, CollectOpenClickEvents, RetentionDays, BucketDeletionPolicy, KmsKeyArn]
+      - Label: { default: "VDM export" }
+        Parameters: [BackfillDays, ExportVdmMessages]
+      - Label: { default: "Daily report" }
+        Parameters: [ReportFromAddress, ReportRecipients, ReportScheduleExpression, ReportScheduleTimezone, EnableWeeklyReport, WeeklyScheduleExpression, MinVolume, MaskAddressesInReport, DashboardUrl]
+      - Label: { default: "Alarms" }
+        Parameters: [AlarmEmail, BounceRateThreshold, ComplaintRateThreshold]
+      - Label: { default: "Athena" }
+        Parameters: [GlueDatabaseName]
+      - Label: { default: "Optional: Grafana" }
+        Parameters: [EnableGrafana, GrafanaTrustedRoleArn, GrafanaExternalId]
+      - Label: { default: "Optional: Amazon Quick" }
+        Parameters: [QuickAccountId, QuickDataSourceRoleName]
+
+Parameters:
+  ConfigurationSetNames:
+    Type: CommaDelimitedList
+    Description: Existing SES configuration set names to collect events from (comma separated). A Firehose event destination is added to each; nothing else is changed.
+  CollectOpenClickEvents:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Also collect Open and Click events. WARNING - this turns on open tracking (pixel) and click tracking (link rewriting) for all mail sent with these configuration sets, which can break app deep links. Set false to collect delivery events only.
+  RetentionDays:
+    Type: Number
+    Default: 400
+    MinValue: 7
+    MaxValue: 3650
+    Description: Days to keep raw events and VDM files (they contain recipient addresses).
+  BucketDeletionPolicy:
+    Type: String
+    Default: Retain
+    AllowedValues: [Retain, Delete]
+    Description: Keep or delete the data bucket when the stack is deleted. Delete only works if the bucket is empty.
+  KmsKeyArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f-]+$"
+    Description: Optional customer managed KMS key ARN for the bucket. Empty uses SSE-S3.
+  BackfillDays:
+    Type: String
+    Default: "28"
+    AllowedPattern: '^([1-9]|[1-5][0-9]|60)$'
+    ConstraintDescription: a whole number from 1 to 60
+    Description: Each run re-checks this many past days (1-60, never more than RetentionDays) and exports the missing ones (the first run backfills).
+  ExportVdmMessages:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Also export VDM per-message insights (max 10000 random sample per day). Keep false if you send more than 10000 messages a day; use Firehose events instead.
+  ReportFromAddress:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    Description: Sender of the daily report. Must be a verified SES identity (address or its domain) in this account and Region.
+  ReportRecipients:
+    Type: CommaDelimitedList
+    Description: Report recipients (comma separated). In the SES sandbox they must be verified too.
+  ReportScheduleExpression:
+    Type: String
+    Default: cron(0 1 * * ? *)
+    Description: When to send the daily report (EventBridge Scheduler expression). Must be after the VDM export at 00:20 UTC.
+  ReportScheduleTimezone:
+    Type: String
+    Default: UTC
+    Description: Time zone for the report schedule, e.g. Asia/Shanghai. Report contents stay in UTC.
+  EnableWeeklyReport:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  WeeklyScheduleExpression:
+    Type: String
+    Default: cron(15 1 ? * MON *)
+  MinVolume:
+    Type: String
+    Default: "100"
+    AllowedPattern: '^[0-9]{1,9}$'
+    ConstraintDescription: a whole number
+    Description: Minimum daily sends for an ISP, identity or configuration set to be checked for anomalies.
+  MaskAddressesInReport:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Mask example recipient addresses in the emailed report (local part replaced by ***). Athena, Grafana and Quick always keep full addresses.
+  DashboardUrl:
+    Type: String
+    Default: ""
+    Description: Optional Grafana or Quick dashboard URL to link from the report.
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Email for alarm notifications (SNS sends a confirmation email). Empty skips the subscription.
+  BounceRateThreshold:
+    Type: Number
+    Default: 0.04
+    Description: Alarm when account bounce rate >= this (SES review starts at 0.05).
+  ComplaintRateThreshold:
+    Type: Number
+    Default: 0.0008
+    Description: Alarm when account complaint rate >= this (SES review starts at 0.001).
+  GlueDatabaseName:
+    Type: String
+    Default: ses_monitor
+    AllowedPattern: "^[a-z][a-z0-9_]{0,63}$"
+  EnableGrafana:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  GrafanaTrustedRoleArn:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/([!-)+-.0->@-~]+/)*[A-Za-z0-9+=,.@_-]{1,64}$'
+    ConstraintDescription: one IAM role ARN, path allowed (not an account root, user, or a wildcard * or ?)
+    Description: IAM role that Grafana runs as (Amazon Managed Grafana workspace role, EC2/ECS task role, or IAM Roles Anywhere role). It may assume the read-only role. Required when EnableGrafana is true.
+  GrafanaExternalId:
+    Type: String
+    Default: ""
+    Description: Optional external ID Grafana must pass when assuming the read-only role.
+  QuickAccountId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[0-9]{12}$"
+    Description: AWS account ID of the Amazon Quick subscription. Empty means no Quick. May equal this account.
+  QuickDataSourceRoleName:
+    Type: String
+    Default: ses-monitor-quick-datasource
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,48}$'
+    Description: Cross-account only. Name prefix of the role the quick stack creates in the Quick account; the role is <prefix>-<Region>, so one Quick account can serve several SES Regions.
+
+Rules:
+  GrafanaNeedsTrustedRole:
+    RuleCondition: !Equals [!Ref EnableGrafana, "true"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref GrafanaTrustedRoleArn, ""]]
+        AssertDescription: EnableGrafana=true needs GrafanaTrustedRoleArn, the IAM role Grafana runs as.
+
+Conditions:
+  HasKms: !Not [!Equals [!Ref KmsKeyArn, ""]]
+  OpenClickOn: !Equals [!Ref CollectOpenClickEvents, "true"]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
+  WeeklyOn: !Equals [!Ref EnableWeeklyReport, "true"]
+  HasDashboardUrl: !Not [!Equals [!Ref DashboardUrl, ""]]
+  GrafanaOn: !And [!Equals [!Ref EnableGrafana, "true"], !Not [!Equals [!Ref GrafanaTrustedRoleArn, ""]]]
+  HasGrafanaExternalId: !Not [!Equals [!Ref GrafanaExternalId, ""]]
+  QuickOn: !Not [!Equals [!Ref QuickAccountId, ""]]
+  QuickSameAccount: !And [!Condition QuickOn, !Equals [!Ref QuickAccountId, !Ref AWS::AccountId]]
+
+Resources:
+  # ---------------- storage ----------------
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: !Ref BucketDeletionPolicy
+    UpdateReplacePolicy: Retain
+    Metadata:
+      guard:
+        SuppressedRules:
+          - S3_BUCKET_SERVER_SIDE_ENCRYPTION_ENABLED  # false positive: both Fn::If branches set SSEAlgorithm
+          - S3_DEFAULT_ENCRYPTION_KMS  # SSE-S3 by default; set KmsKeyArn for SSE-KMS
+          - S3_BUCKET_NO_PUBLIC_RW_ACL  # false positive: no AccessControl; BucketOwnerEnforced disables ACLs
+          - S3_BUCKET_DEFAULT_LOCK_ENABLED  # Object Lock would block lifecycle expiry of recipient data and stack deletion
+          - S3_BUCKET_REPLICATION_ENABLED  # single-Region by design; a replica bucket is the customer's choice
+          - S3_BUCKET_LOGGING_ENABLED  # needs a separate log bucket; use CloudTrail S3 data events if required
+      com.aws.cloudformation.Context:
+        why: single bucket, one top-level prefix per data type; lifecycle keeps PII bounded
+        must:
+          - BPA all on; TLS only; no public principal
+          - prefixes ses-events/ ses-events-errors/ ses-vdm/ athena-results/ are referenced by tables, roles and Lambdas
+        mutable: review-required
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: !If [HasKms, true, !Ref AWS::NoValue]
+            ServerSideEncryptionByDefault: !If
+              - HasKms
+              - { SSEAlgorithm: aws:kms, KMSMasterKeyID: !Ref KmsKeyArn }
+              - { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - { Id: events, Status: Enabled, Prefix: ses-events/, ExpirationInDays: !Ref RetentionDays }
+          - { Id: event-errors, Status: Enabled, Prefix: ses-events-errors/, ExpirationInDays: !Ref RetentionDays }
+          - { Id: vdm, Status: Enabled, Prefix: ses-vdm/, ExpirationInDays: !Ref RetentionDays }
+          - { Id: athena-results, Status: Enabled, Prefix: athena-results/, ExpirationInDays: 7 }
+          - Id: old-versions-and-uploads
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 7 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+      Tags:
+        - { Key: app, Value: ses-monitor }
+
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    # Same lifecycle as the bucket: a retained bucket must keep its TLS-only policy after the stack is deleted.
+    DeletionPolicy: !Ref BucketDeletionPolicy
+    UpdateReplacePolicy: Retain
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt DataBucket.Arn, !Sub "${DataBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": false } }
+
+  # ---------------- SES events -> Firehose -> S3 ----------------
+  FirehoseLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      guard:
+        SuppressedRules:
+          - CLOUDWATCH_LOG_GROUP_ENCRYPTED  # CloudWatch Logs encrypts by default; a customer managed key needs its own key policy
+    Properties:
+      RetentionInDays: 30
+
+  FirehoseLogStream:
+    Type: AWS::Logs::LogStream
+    Properties:
+      LogGroupName: !Ref FirehoseLogGroup
+      LogStreamName: S3Delivery
+
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: firehose.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: deliver-to-s3
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:AbortMultipartUpload, s3:GetBucketLocation, s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !GetAtt DataBucket.Arn
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:AbortMultipartUpload]
+                Resource: [!Sub "${DataBucket.Arn}/ses-events/*", !Sub "${DataBucket.Arn}/ses-events-errors/*"]
+              - Effect: Allow
+                Action: logs:PutLogEvents
+                Resource: !GetAtt FirehoseLogGroup.Arn
+              - !If
+                - HasKms
+                - Effect: Allow
+                  Action: [kms:GenerateDataKey, kms:Decrypt]
+                  Resource: !Ref KmsKeyArn
+                - !Ref AWS::NoValue
+
+  EventsDeliveryStream:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Metadata:
+      guard:
+        SuppressedRules:
+          - KINESIS_FIREHOSE_REDSHIFT_DESTINATION_CONFIGURATION_NO_PLAINTEXT_PASSWORD  # false positive: S3 destination only
+          - KINESIS_FIREHOSE_SPLUNK_DESTINATION_CONFIGURATION_NO_PLAINTEXT_PASSWORD  # false positive: S3 destination only
+      com.aws.cloudformation.Context:
+        must:
+          - Prefix uses timestamp expressions, so ErrorOutputPrefix is required and must contain firehose:error-output-type
+          - error prefix must stay outside ses-events/ (Athena reads LOCATION recursively)
+        why: dt = arrival date (UTC), not send date; GZIP JSON lines read natively by Athena
+    Properties:
+      DeliveryStreamType: DirectPut
+      DeliveryStreamEncryptionConfigurationInput:
+        KeyType: AWS_OWNED_CMK
+      ExtendedS3DestinationConfiguration:
+        BucketARN: !GetAtt DataBucket.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+        Prefix: "ses-events/dt=!{timestamp:yyyy-MM-dd}/"
+        ErrorOutputPrefix: "ses-events-errors/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/"
+        BufferingHints: { IntervalInSeconds: 300, SizeInMBs: 64 }
+        CompressionFormat: GZIP
+        EncryptionConfiguration: !If
+          - HasKms
+          - { KMSEncryptionConfig: { AWSKMSKeyARN: !Ref KmsKeyArn } }
+          - { NoEncryptionConfig: NoEncryption }
+        CloudWatchLoggingOptions:
+          Enabled: true
+          LogGroupName: !Ref FirehoseLogGroup
+          LogStreamName: !Ref FirehoseLogStream
+
+  SesFirehoseRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+      com.aws.cloudformation.Context:
+        why: one role shared by all event destinations (a per-set role cannot be referenced inside Fn::ForEach)
+        must:
+          - trust ses.amazonaws.com only from this account's configuration sets; may only put to this stream
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ses.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/*" }
+      Policies:
+        - PolicyName: put-to-firehose
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [firehose:PutRecord, firehose:PutRecordBatch]
+                Resource: !GetAtt EventsDeliveryStream.Arn
+
+  Fn::ForEach::ConfigurationSets:
+    - CsName
+    - !Ref ConfigurationSetNames
+    - EventDestination&{CsName}:
+        Type: AWS::SES::ConfigurationSetEventDestination
+        Metadata:
+          com.aws.cloudformation.Context:
+            must:
+              - only adds a destination; never changes the configuration set itself or identity defaults
+              - OPEN/CLICK types enable tracking pixel + link rewriting for that set (CollectOpenClickEvents)
+              - set names differing only in punctuation collide (logical ID keeps alphanumerics only)
+        Properties:
+          ConfigurationSetName: !Ref CsName
+          EventDestination:
+            Name: !Sub "${AWS::StackName}-firehose"
+            Enabled: true
+            MatchingEventTypes: !If
+              - OpenClickOn
+              - [SEND, REJECT, BOUNCE, COMPLAINT, DELIVERY, OPEN, CLICK, RENDERING_FAILURE, DELIVERY_DELAY, SUBSCRIPTION]
+              - [SEND, REJECT, BOUNCE, COMPLAINT, DELIVERY, RENDERING_FAILURE, DELIVERY_DELAY, SUBSCRIPTION]
+            KinesisFirehoseDestination:
+              DeliveryStreamARN: !GetAtt EventsDeliveryStream.Arn
+              IAMRoleARN: !GetAtt SesFirehoseRole.Arn
+
+  # ---------------- Athena ----------------
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Ref GlueDatabaseName
+        Description: ses-monitor SES events and VDM exports
+
+  EventsTable:
+    Type: AWS::Glue::Table
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: tags as map<string,array<string>> avoids SerDe mappings for keys with colons
+        must:
+          - OpenX JSON SerDe lowercases map keys; query custom tags in lowercase
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: ses_events
+        Description: SES event publishing records from Firehose; dt is the Firehose arrival date (UTC)
+        TableType: EXTERNAL_TABLE
+        PartitionKeys: [{ Name: dt, Type: string }]
+        Parameters:
+          classification: json
+          compressionType: gzip
+          projection.enabled: "true"
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: 2025-01-01,NOW
+          projection.dt.interval: "1"
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/ses-events/dt=${!dt}/"
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/ses-events/"
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - { Name: eventtype, Type: string }
+            - Name: mail
+              Type: "struct<timestamp:string,source:string,sourcearn:string,sendingaccountid:string,messageid:string,destination:array<string>,headerstruncated:boolean,commonheaders:struct<from:array<string>,to:array<string>,messageid:string,subject:string>,tags:map<string,array<string>>>"
+            - Name: bounce
+              Type: "struct<bouncetype:string,bouncesubtype:string,bouncedrecipients:array<struct<emailaddress:string,action:string,status:string,diagnosticcode:string>>,timestamp:string,feedbackid:string,remotemtaip:string,reportingmta:string>"
+            - Name: complaint
+              Type: "struct<complainedrecipients:array<struct<emailaddress:string>>,timestamp:string,feedbackid:string,useragent:string,complaintfeedbacktype:string,arrivaldate:string>"
+            - Name: delivery
+              Type: "struct<timestamp:string,processingtimemillis:bigint,recipients:array<string>,smtpresponse:string,remotemtaip:string,reportingmta:string>"
+            - Name: open
+              Type: "struct<ipaddress:string,timestamp:string,useragent:string,isbotevent:string>"
+            - Name: click
+              Type: "struct<ipaddress:string,link:string,linktags:map<string,array<string>>,timestamp:string,useragent:string,isbotevent:string>"
+            - { Name: reject, Type: "struct<reason:string>" }
+            - { Name: failure, Type: "struct<errormessage:string,templatename:string>" }
+            - Name: deliverydelay
+              Type: "struct<timestamp:string,delaytype:string,expirationtime:string,delayedrecipients:array<struct<emailaddress:string,status:string,diagnosticcode:string>>>"
+            - Name: subscription
+              Type: "struct<contactlist:string,timestamp:string,source:string>"
+
+  VdmMetricsTable:
+    Type: AWS::Glue::Table
+    Metadata:
+      com.aws.cloudformation.Context:
+        must:
+          - column order == METRICS order in src/vdm_export.py (CSV is positional)
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: vdm_metrics
+        Description: VDM daily metric exports; dim is isp, identity or configuration-set; dt is the UTC day
+        TableType: EXTERNAL_TABLE
+        PartitionKeys: [{ Name: dim, Type: string }, { Name: dt, Type: string }]
+        Parameters:
+          classification: csv
+          skip.header.line.count: "1"
+          projection.enabled: "true"
+          projection.dim.type: enum
+          projection.dim.values: isp,identity,configuration-set
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: 2025-01-01,NOW
+          projection.dt.interval: "1"
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/ses-vdm/metrics/${!dim}/dt=${!dt}/"
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/ses-vdm/metrics/"
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.serde2.OpenCSVSerde
+            Parameters: { separatorChar: ",", quoteChar: "\"" }
+          Columns:
+            - { Name: dim_value, Type: string }
+            - { Name: send_volume, Type: double }
+            - { Name: delivery_volume, Type: double }
+            - { Name: permanent_bounce_volume, Type: double }
+            - { Name: transient_bounce_volume, Type: double }
+            - { Name: complaint_volume, Type: double }
+            - { Name: open_volume, Type: double }
+            - { Name: click_volume, Type: double }
+            - { Name: delivery_open_volume, Type: double }
+            - { Name: delivery_click_volume, Type: double }
+            - { Name: delivery_complaint_volume, Type: double }
+
+  VdmMessagesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: vdm_messages
+        Description: VDM per-message insights (only if ExportVdmMessages is true); one row per message, last status at export time
+        TableType: EXTERNAL_TABLE
+        PartitionKeys: [{ Name: dt, Type: string }]
+        Parameters:
+          classification: json
+          projection.enabled: "true"
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: 2025-01-01,NOW
+          projection.dt.interval: "1"
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/ses-vdm/messages/dt=${!dt}/"
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/ses-vdm/messages/"
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - { Name: messageid, Type: string }
+            - { Name: sendtimestamp, Type: string }
+            - { Name: isp, Type: string }
+            - { Name: fromaddress, Type: string }
+            - { Name: destination, Type: string }
+            - { Name: subject, Type: string }
+            - { Name: last_delivery_event, Type: string }
+            - { Name: last_engagement_event, Type: string }
+            - { Name: last_delivery_event_timestamp, Type: string }
+            - { Name: last_engagement_event_timestamp, Type: string }
+            - { Name: bounce_sub_type, Type: string }
+            - { Name: diagnostic_code, Type: string }
+            - { Name: source_ip, Type: string }
+            - { Name: remote_mta_ip, Type: string }
+            - { Name: outgoing_ip, Type: string }
+            - { Name: opened, Type: string }
+            - { Name: clicked, Type: string }
+            - { Name: delivered, Type: string }
+            - { Name: bounced, Type: string }
+            - { Name: complained, Type: string }
+            - { Name: configuration_set, Type: string }
+
+  WorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub "${AWS::StackName}"
+      Description: ses-monitor queries (report Lambda and console users)
+      RecursiveDeleteOption: true
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240
+        EngineVersion: { SelectedEngineVersion: AUTO }
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${DataBucket}/athena-results/main/"
+          EncryptionConfiguration: !If
+            - HasKms
+            - { EncryptionOption: SSE_KMS, KmsKey: !Ref KmsKeyArn }
+            - { EncryptionOption: SSE_S3 }
+
+  # Saved queries. Positional ? parameters: the Athena console asks for values when you run them.
+  # Table names are qualified with the database: opening a saved query does not switch the console's Database selector.
+  # Enter dates as quoted strings, for example '2026-12-01'.
+  QueryDailyTrend:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "01 每日趋势（开始日期，结束日期）"
+      Description: "来自 VDM：全账号每个 UTC 日的发送量和各项比率。参数是带单引号的日期，例如 '2026-12-01'。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT dt,
+               sum(send_volume) AS sends,
+               round(sum(delivery_volume) / nullif(sum(send_volume), 0), 4) AS delivery_rate,
+               round(sum(permanent_bounce_volume) / nullif(sum(send_volume), 0), 4) AS bounce_rate,
+               round(sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0), 5) AS complaint_rate,
+               round(sum(open_volume) / nullif(sum(delivery_open_volume), 0), 4) AS open_rate_vdm,
+               round(sum(click_volume) / nullif(sum(delivery_click_volume), 0), 4) AS click_rate_vdm
+        FROM "${GlueDatabase}".vdm_metrics
+        WHERE dim = 'isp' AND dt BETWEEN ? AND ?
+        GROUP BY dt ORDER BY dt
+
+  QueryByDimension:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "02 按 ISP / 发件身份 / configuration set 汇总（维度，开始日期，结束日期）"
+      Description: "来自 VDM：按一个维度的每个取值汇总发送量和比率。第一个参数填 'isp'、'identity' 或 'configuration-set'。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT dim_value,
+               sum(send_volume) AS sends,
+               round(sum(delivery_volume) / nullif(sum(send_volume), 0), 4) AS delivery_rate,
+               round(sum(permanent_bounce_volume) / nullif(sum(send_volume), 0), 4) AS bounce_rate,
+               round(sum(complaint_volume) / nullif(sum(delivery_complaint_volume), 0), 5) AS complaint_rate
+        FROM "${GlueDatabase}".vdm_metrics
+        WHERE dim = ? AND dt BETWEEN ? AND ?
+        GROUP BY dim_value ORDER BY sends DESC
+
+  QueryBounceDetail:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "03 退信明细（开始日期，结束日期）"
+      Description: "来自 SES 事件：每个退信收件人一行。日期按 Firehose 收到事件的日期筛选。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT bounce."timestamp" AS bounced_at, mail.messageid, r.emailaddress, bounce.bouncetype,
+               bounce.bouncesubtype, r.status, r.diagnosticcode,
+               mail.tags['ses:configuration-set'][1] AS configuration_set, mail.commonheaders.subject
+        FROM "${GlueDatabase}".ses_events
+        CROSS JOIN UNNEST(bounce.bouncedrecipients) AS t(r)
+        WHERE dt BETWEEN ? AND ? AND eventtype = 'Bounce'
+        ORDER BY bounced_at DESC
+
+  QueryComplaintDetail:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "04 投诉明细（开始日期，结束日期）"
+      Description: "来自 SES 事件：每个投诉收件人一行。日期按 Firehose 收到事件的日期筛选。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT complaint."timestamp" AS complained_at, mail.messageid, r.emailaddress,
+               complaint.complaintfeedbacktype, complaint.useragent,
+               mail.tags['ses:configuration-set'][1] AS configuration_set, mail.commonheaders.subject
+        FROM "${GlueDatabase}".ses_events
+        CROSS JOIN UNNEST(complaint.complainedrecipients) AS t(r)
+        WHERE dt BETWEEN ? AND ? AND eventtype = 'Complaint'
+        ORDER BY complained_at DESC
+
+  QueryMessageEvents:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "05 一封邮件的全部事件（开始日期，结束日期，Message ID）"
+      Description: "一个 Message ID 的全部 SES 事件，按时间先后排列。Message ID 要带单引号。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT eventtype, mail."timestamp" AS sent_at,
+               coalesce(delivery."timestamp", bounce."timestamp", complaint."timestamp", "open"."timestamp",
+                        click."timestamp", deliverydelay."timestamp", subscription."timestamp",
+                        mail."timestamp") AS event_at,
+               mail.destination, delivery.smtpresponse, bounce.bouncetype, bounce.bouncesubtype,
+               deliverydelay.delaytype, deliverydelay.expirationtime,
+               "open".isbotevent AS open_bot, click.link, click.isbotevent AS click_bot, reject.reason
+        FROM "${GlueDatabase}".ses_events
+        WHERE dt BETWEEN ? AND ? AND mail.messageid = ?
+        ORDER BY event_at
+
+  QueryRecipientEvents:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "06 一个收件人的全部事件（开始日期，结束日期，收件地址）"
+      Description: "发给某个地址的邮件的全部 SES 事件。地址要带单引号，例如 'user@example.com'。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT eventtype, mail."timestamp" AS sent_at, mail.messageid, mail.commonheaders.subject,
+               bounce.bouncesubtype, delivery.smtpresponse
+        FROM "${GlueDatabase}".ses_events
+        WHERE dt BETWEEN ? AND ? AND contains(mail.destination, ?)
+        ORDER BY sent_at
+
+  QueryEventCounts:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "07 每日事件数（开始日期，结束日期）"
+      Description: "按 Firehose 收到事件的日期、configuration set 和事件类型统计 SES 事件数。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        SELECT dt, mail.tags['ses:configuration-set'][1] AS configuration_set, eventtype, count(*) AS events
+        FROM "${GlueDatabase}".ses_events
+        WHERE dt BETWEEN ? AND ?
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+
+  QueryEngagement:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: "08 按发送日的打开率和点击率（开始日期，开始日期，结束日期，开始日期）"
+      Description: "当天发出且已送达的邮件里，被真人（isBotEvent 为 Unlikely）打开或点击的比例，以及不剔除机器的原始打开比例。开始日期要填三次（前两次限定送达事件和发送日，最后一次限定打开 / 点击事件）；会多读开始日前一天的分区（Firehose 按文件里最早一条记录的到达时间分区）。"
+      Database: !Ref GlueDatabase
+      WorkGroup: !Ref WorkGroup
+      QueryString: !Sub |
+        WITH d AS (
+          SELECT DISTINCT mail.messageid AS id, substr(mail."timestamp", 1, 10) AS send_day
+          FROM "${GlueDatabase}".ses_events WHERE dt >= date_format(date_add('day', -1, date(?)), '%Y-%m-%d')
+            AND eventtype = 'Delivery' AND substr(mail."timestamp", 1, 10) BETWEEN ? AND ?),
+        ev AS (
+          SELECT mail.messageid AS id,
+                 max(if(eventtype = 'Open', 1, 0)) AS o_all,
+                 max(if(eventtype = 'Open' AND "open".isbotevent = 'Unlikely', 1, 0)) AS o_human,
+                 max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human
+          FROM "${GlueDatabase}".ses_events WHERE dt >= date_format(date_add('day', -1, date(?)), '%Y-%m-%d')
+            AND eventtype IN ('Open', 'Click') GROUP BY 1)
+        SELECT d.send_day, count(*) AS delivered,
+               round(avg(coalesce(ev.o_human, 0)), 4) AS open_rate_human,
+               round(avg(coalesce(ev.o_all, 0)), 4) AS open_rate_raw,
+               round(avg(coalesce(ev.k_human, 0)), 4) AS click_rate_human
+        FROM d LEFT JOIN ev ON ev.id = d.id
+        GROUP BY 1 ORDER BY 1
+
+  # ---------------- Lambda: VDM export ----------------
+  ExportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      guard:
+        SuppressedRules:
+          - CLOUDWATCH_LOG_GROUP_ENCRYPTED  # CloudWatch Logs encrypts by default; a customer managed key needs its own key policy
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-vdm-export"
+      RetentionInDays: 90
+
+  ExportRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+          - IAM_POLICYDOCUMENT_NO_WILDCARD_RESOURCE  # ses:CreateExportJob has no resource type, so it needs *
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: vdm-export
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ses:CreateExportJob
+                Resource: "*"
+              - Effect: Allow
+                Action: ses:GetExportJob
+                Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:export-job/*"
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub "${DataBucket.Arn}/ses-vdm/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ExportLogGroup.Arn
+              - !If
+                - HasKms
+                - Effect: Allow
+                  Action: [kms:GenerateDataKey, kms:Decrypt]
+                  Resource: !Ref KmsKeyArn
+                - !Ref AWS::NoValue
+
+  ExportFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ExportLogGroup
+    Metadata:
+      guard:
+        SuppressedRules:
+          - LAMBDA_CONCURRENCY_CHECK  # reserved concurrency fails on accounts with a concurrency limit of 10
+          - LAMBDA_DLQ_CHECK  # scheduled job; failures raise the Errors alarm and the next run catches up
+          - LAMBDA_INSIDE_VPC  # calls only AWS APIs; a VPC would need NAT or interface endpoints
+      com.aws.cloudformation.Context:
+        why: no reserved concurrency (fails on accounts with a 10 concurrency limit); the code retries LimitExceededException instead
+        must:
+          - s3:ListBucket without prefix condition, otherwise HeadObject on a missing file returns 403 instead of 404
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-vdm-export"
+      Description: Daily VDM export to S3 with automatic backfill
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 900
+      MemorySize: 512
+      Role: !GetAtt ExportRole.Arn
+      Environment:
+        Variables:
+          BUCKET: !Ref DataBucket
+          PREFIX: ses-vdm/
+          BACKFILL_DAYS: !Ref BackfillDays
+          RETENTION_DAYS: !Ref RetentionDays
+          EXPORT_MESSAGES: !Ref ExportVdmMessages
+      Code:
+        ZipFile: __INLINE__:src/vdm_export.py
+
+  # ---------------- Lambda: daily report ----------------
+  ReportConfigurationSet:
+    Type: AWS::SES::ConfigurationSet
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: report mail goes through its own set (no event destination, no open/click tracking) so it never enters the event stats
+    Properties:
+      Name: !Sub "${AWS::StackName}-report"
+
+  ReportLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      guard:
+        SuppressedRules:
+          - CLOUDWATCH_LOG_GROUP_ENCRYPTED  # CloudWatch Logs encrypts by default; a customer managed key needs its own key policy
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-daily-report"
+      RetentionInDays: 90
+
+  ReportRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: daily-report
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults, athena:StopQueryExecution, athena:GetWorkGroup]
+                Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${WorkGroup}"
+              - Effect: Allow
+                Action: [glue:GetDatabase, glue:GetTable, glue:GetTables, glue:GetPartitions]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/*"
+              - Effect: Allow
+                Action: [s3:GetObject]
+                Resource: [!Sub "${DataBucket.Arn}/ses-events/*", !Sub "${DataBucket.Arn}/ses-vdm/*"]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub "${DataBucket.Arn}/athena-results/main/*"
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !GetAtt DataBucket.Arn
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${ReportFromAddress}"
+                  - !Sub
+                    - "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${Domain}"
+                    - Domain: !Select [1, !Split ["@", !Ref ReportFromAddress]]
+                  - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${ReportConfigurationSet}"
+                Condition:
+                  StringEquals: { "ses:FromAddress": !Ref ReportFromAddress }
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ReportLogGroup.Arn
+              - !If
+                - HasKms
+                - Effect: Allow
+                  Action: [kms:GenerateDataKey, kms:Decrypt]
+                  Resource: !Ref KmsKeyArn
+                - !Ref AWS::NoValue
+
+  ReportFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ReportLogGroup
+    Metadata:
+      guard:
+        SuppressedRules:
+          - LAMBDA_CONCURRENCY_CHECK  # reserved concurrency fails on accounts with a concurrency limit of 10
+          - LAMBDA_DLQ_CHECK  # failures raise the Errors alarm; a missed day is not resent automatically: resend it by hand ({"mode": "daily", "day": ...})
+          - LAMBDA_INSIDE_VPC  # calls only AWS APIs; a VPC would need NAT or interface endpoints
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-daily-report"
+      Description: Daily SES deliverability report email
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 300
+      MemorySize: 512
+      Role: !GetAtt ReportRole.Arn
+      Environment:
+        Variables:
+          DATABASE: !Ref GlueDatabase
+          WORKGROUP: !Ref WorkGroup
+          REPORT_FROM: !Ref ReportFromAddress
+          REPORT_TO: !Join [",", !Ref ReportRecipients]
+          REPORT_CONFIG_SET: !Ref ReportConfigurationSet
+          BOUNCE_THRESHOLD: !Ref BounceRateThreshold
+          COMPLAINT_THRESHOLD: !Ref ComplaintRateThreshold
+          MIN_VOLUME: !Ref MinVolume
+          MASK_ADDRESSES: !Ref MaskAddressesInReport
+          BUCKET: !Ref DataBucket
+          RETENTION_DAYS: !Ref RetentionDays
+          COLLECT_OPEN_CLICK: !Ref CollectOpenClickEvents
+          LINKS: !If
+            - HasDashboardUrl
+            - !Sub '[{"label":"Athena 保存的查询（workgroup ${WorkGroup}）","url":"https://${AWS::Region}.console.aws.amazon.com/athena/home?region=${AWS::Region}#/query-editor/saved-queries"},{"label":"看板","url":"${DashboardUrl}"}]'
+            - !Sub '[{"label":"Athena 保存的查询（workgroup ${WorkGroup}）","url":"https://${AWS::Region}.console.aws.amazon.com/athena/home?region=${AWS::Region}#/query-editor/saved-queries"}]'
+      Code:
+        ZipFile: __INLINE__:src/daily_report.py
+
+  # ---------------- schedules ----------------
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt ExportFunction.Arn, !GetAtt ReportFunction.Arn]
+
+  ExportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: VDM export, previous UTC days
+      ScheduleExpression: cron(20 0 * * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ExportFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: "{}"
+        RetryPolicy: { MaximumRetryAttempts: 2 }
+
+  ExportCatchUpSchedule:
+    Type: AWS::Scheduler::Schedule
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: picks up files the 00:20 run had no time for (it fails and raises the Errors alarm when it leaves some)
+    Properties:
+      Description: VDM export catch-up, files the morning run left
+      ScheduleExpression: cron(20 6 * * ? *)
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ExportFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: "{}"
+        RetryPolicy: { MaximumRetryAttempts: 2 }
+
+  ReportSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Daily SES report
+      ScheduleExpression: !Ref ReportScheduleExpression
+      ScheduleExpressionTimezone: !Ref ReportScheduleTimezone
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ReportFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"mode": "daily"}'
+        RetryPolicy: { MaximumRetryAttempts: 1 }
+
+  WeeklySchedule:
+    Type: AWS::Scheduler::Schedule
+    Condition: WeeklyOn
+    Properties:
+      Description: Weekly SES report
+      ScheduleExpression: !Ref WeeklyScheduleExpression
+      ScheduleExpressionTimezone: !Ref ReportScheduleTimezone
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: !GetAtt ReportFunction.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"mode": "weekly"}'
+        RetryPolicy: { MaximumRetryAttempts: 1 }
+
+  # ---------------- alarms ----------------
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Metadata:
+      guard:
+        SuppressedRules:
+          - SNS_ENCRYPTED_KMS  # CloudWatch alarms cannot publish with aws/sns; messages carry alarm metadata only
+      com.aws.cloudformation.Context:
+        why: "no SSE - CloudWatch alarms cannot publish to topics encrypted with the AWS managed key aws/sns; messages carry only alarm metadata"
+    Properties:
+      DisplayName: ses-monitor alarms
+
+  AlarmSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  BounceRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SES account bounce rate is approaching the SES review threshold (5%)
+      Namespace: AWS/SES
+      MetricName: Reputation.BounceRate
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: !Ref BounceRateThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ComplaintRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: SES account complaint rate is approaching the SES review threshold (0.1%)
+      Namespace: AWS/SES
+      MetricName: Reputation.ComplaintRate
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: !Ref ComplaintRateThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ExportErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: VDM export Lambda failed; missed days are retried by the next run (messages only for 30 days)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref ExportFunction }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  ReportErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Daily report Lambda failed
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref ReportFunction }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  # ---------------- optional: Grafana ----------------
+  GrafanaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Condition: GrafanaOn
+    Properties:
+      Name: !Sub "${AWS::StackName}-grafana"
+      Description: ses-monitor queries from Grafana
+      RecursiveDeleteOption: true
+      State: ENABLED
+      Tags: [{ Key: GrafanaDataSource, Value: "true" }]
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240
+        EngineVersion: { SelectedEngineVersion: AUTO }
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${DataBucket}/athena-results/grafana/"
+          EncryptionConfiguration: !If
+            - HasKms
+            - { EncryptionOption: SSE_KMS, KmsKey: !Ref KmsKeyArn }
+            - { EncryptionOption: SSE_S3 }
+
+  GrafanaReadRole:
+    Type: AWS::IAM::Role
+    Condition: GrafanaOn
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+          - IAM_POLICYDOCUMENT_NO_WILDCARD_RESOURCE  # athena:ListWorkGroups and athena:ListDataCatalogs have no resource type
+      com.aws.cloudformation.Context:
+        must:
+          - trust only the given Grafana role; never long-lived access keys
+          - allow sts:SetSourceIdentity and sts:TagSession for that role (Roles Anywhere sessions carry both into role chaining)
+          - read-only on data; write only athena-results/grafana/
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref GrafanaTrustedRoleArn }
+            # SetSourceIdentity / TagSession: an IAM Roles Anywhere session carries a source identity (certificate CN)
+            # and transitive session tags (certificate attributes) into the next role; this role must allow both.
+            # The permissions below do not depend on tags.
+            Action: [sts:AssumeRole, sts:SetSourceIdentity, sts:TagSession]
+            Condition: !If
+              - HasGrafanaExternalId
+              - { StringEquals: { "sts:ExternalId": !Ref GrafanaExternalId } }
+              - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: athena-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [athena:ListWorkGroups, athena:ListDataCatalogs]
+                Resource: "*"
+              - Effect: Allow
+                Action: [athena:GetDataCatalog, athena:ListDatabases, athena:GetDatabase, athena:ListTableMetadata, athena:GetTableMetadata]
+                Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:datacatalog/AwsDataCatalog"
+              - Effect: Allow
+                Action: [athena:GetWorkGroup, athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults, athena:StopQueryExecution, athena:ListQueryExecutions, athena:BatchGetQueryExecution]
+                Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${GrafanaWorkGroup}"
+              - Effect: Allow
+                Action: [glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables, glue:GetPartition, glue:GetPartitions]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/*"
+              - Effect: Allow
+                Action: [s3:GetObject]
+                Resource: [!Sub "${DataBucket.Arn}/ses-events/*", !Sub "${DataBucket.Arn}/ses-vdm/*"]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload]
+                Resource: !Sub "${DataBucket.Arn}/athena-results/grafana/*"
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation]
+                Resource: !GetAtt DataBucket.Arn
+              - !If
+                - HasKms
+                - Effect: Allow
+                  Action: [kms:GenerateDataKey, kms:Decrypt]
+                  Resource: !Ref KmsKeyArn
+                - !Ref AWS::NoValue
+
+  # ---------------- optional: Amazon Quick ----------------
+  QuickWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Condition: QuickOn
+    Properties:
+      Name: !Sub "${AWS::StackName}-quick"
+      Description: ses-monitor queries from Amazon Quick (SPICE refresh and direct query)
+      RecursiveDeleteOption: true
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240
+        EngineVersion: { SelectedEngineVersion: AUTO }
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${DataBucket}/athena-results/quick/"
+          EncryptionConfiguration: !If
+            - HasKms
+            - { EncryptionOption: SSE_KMS, KmsKey: !Ref KmsKeyArn }
+            - { EncryptionOption: SSE_S3 }
+
+  QuickDataAccessRole:
+    Type: AWS::IAM::Role
+    Condition: QuickOn
+    Metadata:
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+          - IAM_POLICYDOCUMENT_NO_WILDCARD_RESOURCE  # athena:ListWorkGroups and athena:ListDataCatalogs have no resource type
+      com.aws.cloudformation.Context:
+        why: same account -> Quick data source RoleArn; cross account -> ConsumerAccountRoleArn assumed by the quick stack role
+        must:
+          - cross-account trust limited to the named role in the Quick account plus ExternalId = data source ARN pattern
+          - read-only on data; write only athena-results/quick/
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - !If
+            - QuickSameAccount
+            - Effect: Allow
+              Principal: { Service: quicksight.amazonaws.com }
+              Action: sts:AssumeRole
+              Condition:
+                StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+            - Effect: Allow
+              Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${QuickAccountId}:root" }
+              Action: sts:AssumeRole
+              Condition:
+                StringLike: { "sts:ExternalId": !Sub "arn:${AWS::Partition}:quicksight:${AWS::Region}:${QuickAccountId}:datasource/*" }
+                ArnEquals: { "aws:PrincipalArn": !Sub "arn:${AWS::Partition}:iam::${QuickAccountId}:role/${QuickDataSourceRoleName}-${AWS::Region}" }
+      Policies:
+        - PolicyName: athena-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [athena:ListWorkGroups, athena:ListDataCatalogs]
+                Resource: "*"
+              - Effect: Allow
+                Action: [athena:GetDataCatalog, athena:ListDatabases, athena:GetDatabase, athena:ListTableMetadata, athena:GetTableMetadata]
+                Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:datacatalog/AwsDataCatalog"
+              - Effect: Allow
+                Action: [athena:GetWorkGroup, athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults, athena:GetQueryResultsStream, athena:StopQueryExecution, athena:ListQueryExecutions, athena:BatchGetQueryExecution]
+                Resource: !Sub "arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${QuickWorkGroup}"
+              - Effect: Allow
+                Action: [glue:GetDatabase, glue:GetDatabases, glue:GetTable, glue:GetTables, glue:GetPartition, glue:GetPartitions]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}"
+                  - !Sub "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/*"
+              - Effect: Allow
+                Action: [s3:GetObject]
+                Resource: [!Sub "${DataBucket.Arn}/ses-events/*", !Sub "${DataBucket.Arn}/ses-vdm/*"]
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub "${DataBucket.Arn}/athena-results/quick/*"
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation, s3:ListBucketMultipartUploads]
+                Resource: !GetAtt DataBucket.Arn
+              - !If
+                - HasKms
+                - Effect: Allow
+                  Action: [kms:GenerateDataKey, kms:Decrypt]
+                  Resource: !Ref KmsKeyArn
+                - !Ref AWS::NoValue
+
+Outputs:
+  BucketName:
+    Description: Data bucket
+    Value: !Ref DataBucket
+  DatabaseName:
+    Description: Glue database with ses_events, vdm_metrics and vdm_messages
+    Value: !Ref GlueDatabase
+  WorkGroupName:
+    Description: Athena workgroup holding the saved queries
+    Value: !Ref WorkGroup
+  DeliveryStreamName:
+    Description: Firehose stream receiving SES events
+    Value: !Ref EventsDeliveryStream
+  ExportFunctionName:
+    Description: Run once with {} to backfill now, or {"day":"YYYY-MM-DD","force":true} to redo a day
+    Value: !Ref ExportFunction
+  ReportFunctionName:
+    Description: Run with {"mode":"daily"} to send a report now
+    Value: !Ref ReportFunction
+  AlarmTopicArn:
+    Description: SNS topic for alarms
+    Value: !Ref AlarmTopic
+  GrafanaRoleArn:
+    Condition: GrafanaOn
+    Description: Role Grafana assumes (Athena data source "Assume Role ARN")
+    Value: !GetAtt GrafanaReadRole.Arn
+  GrafanaWorkGroupName:
+    Condition: GrafanaOn
+    Description: Athena workgroup for Grafana
+    Value: !Ref GrafanaWorkGroup
+  QuickDataAccessRoleArn:
+    Condition: QuickOn
+    Description: Pass to the quick stack (DataAccessRoleArn)
+    Value: !GetAtt QuickDataAccessRole.Arn
+  QuickWorkGroupName:
+    Condition: QuickOn
+    Description: Pass to the quick stack (AthenaWorkGroup)
+    Value: !Ref QuickWorkGroup

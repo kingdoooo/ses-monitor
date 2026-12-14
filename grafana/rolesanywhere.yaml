@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Optional - IAM Roles Anywhere for a Grafana that runs outside AWS (ses-monitor). A certificate
+  from the given CA with the given common name gets a role whose only permission is to assume
+  the ses-monitor Grafana read role. Set the base stack GrafanaTrustedRoleArn to the RoleArn output.
+
+Parameters:
+  CaCertificatePem:
+    Type: String
+    Description: PEM of the CA certificate that issues the Grafana client certificate (becomes the trust anchor).
+  AllowedCommonName:
+    Type: String
+    Default: ses-monitor-grafana-local
+    AllowedPattern: "^[A-Za-z0-9._-]{1,64}$"
+    Description: Subject CN the Grafana client certificate must have.
+  GrafanaReadRoleArn:
+    Type: String
+    # One concrete role (path allowed, no * or ?): the Roles Anywhere role may assume exactly this ARN.
+    AllowedPattern: '^arn:aws[a-z-]*:iam::[0-9]{12}:role/([!-)+-.0->@-~]+/)*[A-Za-z0-9+=,.@_-]{1,64}$'
+    ConstraintDescription: one IAM role ARN without wildcards
+    Description: Base stack output GrafanaRoleArn.
+
+Resources:
+  TrustAnchor:
+    Type: AWS::RolesAnywhere::TrustAnchor
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: certificates issued by this CA can call CreateSession; the role trust policy narrows it to one CN
+    Properties:
+      Name: !Ref AWS::StackName
+      Enabled: true
+      Source:
+        SourceType: CERTIFICATE_BUNDLE
+        SourceData:
+          X509CertificateData: !Ref CaCertificatePem
+      Tags:
+        - { Key: app, Value: ses-monitor }
+
+  GrafanaRolesAnywhereRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        must:
+          - trust only rolesanywhere.amazonaws.com from this trust anchor and only the allowed certificate CN
+          - only permission is sts:AssumeRole on the Grafana read role (all data access goes through that role)
+      guard:
+        SuppressedRules:
+          - IAM_NO_INLINE_POLICY_CHECK  # inline policy belongs to this role only and is deleted with the stack
+    Properties:
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: rolesanywhere.amazonaws.com }
+            Action: [sts:AssumeRole, sts:TagSession, sts:SetSourceIdentity]
+            Condition:
+              ArnEquals: { "aws:SourceArn": !GetAtt TrustAnchor.TrustAnchorArn }
+              StringEquals: { "aws:PrincipalTag/x509Subject/CN": !Ref AllowedCommonName }
+      Policies:
+        - PolicyName: assume-grafana-read-role
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                # the Roles Anywhere session's source identity and transitive session tags are carried over
+                Action: [sts:AssumeRole, sts:SetSourceIdentity, sts:TagSession]
+                Resource: !Ref GrafanaReadRoleArn
+      Tags:
+        - { Key: app, Value: ses-monitor }
+
+  Profile:
+    Type: AWS::RolesAnywhere::Profile
+    Properties:
+      Name: !Ref AWS::StackName
+      Enabled: true
+      RoleArns: [!GetAtt GrafanaRolesAnywhereRole.Arn]
+      DurationSeconds: 3600
+      Tags:
+        - { Key: app, Value: ses-monitor }
+
+Outputs:
+  TrustAnchorArn:
+    Value: !GetAtt TrustAnchor.TrustAnchorArn
+  ProfileArn:
+    Value: !GetAtt Profile.ProfileArn
+  RoleArn:
+    Description: Put this into the base stack parameter GrafanaTrustedRoleArn.
+    Value: !GetAtt GrafanaRolesAnywhereRole.Arn

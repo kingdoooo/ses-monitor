@@ -1,0 +1,20 @@
+# Override: local Grafana gets credentials from IAM Roles Anywhere instead of the CLI session.
+# Prereqs (docs/deploy-guide.md section 3): scripts/grafana-rolesanywhere.sh pki / helper / config,
+# the grafana/rolesanywhere.yaml stack, base stack GrafanaTrustedRoleArn = its RoleArn output.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.rolesanywhere.yml up -d --force-recreate
+services:
+  grafana:
+    # aws_signing_helper for Linux is built against glibc; the default Grafana image is Alpine (musl).
+    image: grafana/grafana:${GRAFANA_VERSION:-12.3.0}-ubuntu
+    environment:
+      AWS_CONFIG_FILE: /etc/ses-monitor-rolesanywhere/aws-config
+      AWS_SDK_LOAD_CONFIG: "1"
+      # the Roles Anywhere role assumes the read-only role (base stack output GrafanaRoleArn)
+      SES_MONITOR_ASSUME_ROLE_ARN: ${SES_MONITOR_GRAFANA_ROLE_ARN:?set SES_MONITOR_GRAFANA_ROLE_ARN}
+      # make sure a leftover .aws-session.env cannot take precedence over credential_process
+      AWS_ACCESS_KEY_ID: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      AWS_SESSION_TOKEN: ""
+    volumes:
+      - ./.rolesanywhere:/etc/ses-monitor-rolesanywhere:ro

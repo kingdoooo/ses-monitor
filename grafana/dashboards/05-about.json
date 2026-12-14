@@ -1,0 +1,156 @@
+{
+  "title": "ses-monitor 5 · 说明",
+  "uid": "ses-monitor-about",
+  "tags": [
+    "ses-monitor",
+    "ses-monitor-tab"
+  ],
+  "timezone": "utc",
+  "time": {
+    "from": "now-28d/d",
+    "to": "now-1d/d"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "ses-monitor-tab"
+      ],
+      "asDropdown": false,
+      "keepTime": true,
+      "includeVars": true,
+      "title": "ses-monitor"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS",
+        "label": "Athena data source",
+        "type": "datasource",
+        "query": "grafana-athena-datasource"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "## 说明\n**这些数字怎么来的？**　ses-monitor · 设计文档 docs/design.md"
+      }
+    },
+    {
+      "id": 2,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 8,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### 谁看哪一页\n\n- 运营 / 营销：「总览」看健康度和趋势，「互动」看打开和点击。\n- 研发 / 运维：「分维度」定位是哪个 ISP、发件身份或 configuration set，「退信与投诉」看原因和收件人。\n- 从「总览」发现异常 → 到「分维度」找是谁 → 到「退信与投诉」看为什么。"
+      }
+    },
+    {
+      "id": 3,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 8,
+        "y": 3,
+        "w": 8,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### 数据从哪来\n\n- VDM 每日导出：全账号、所有邮件（不含邮箱模拟器），按 ISP / 发件身份 / configuration set 汇总。总览和分维度用它。\n- SES 事件（Firehose）：只覆盖接入了 configuration set 的邮件，有逐封明细。退信与投诉、互动用它。\n- 两边覆盖范围不同，数字对不上是正常的。\n- 日期全部是 UTC。数据每天 UTC 00:20 导出、06:20 补导；Grafana 直接查 Athena，导出完成就能看到。"
+      }
+    },
+    {
+      "id": 4,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 8,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### 指标口径\n\n- 送达率 = 送达 / 发送；退信率 = 硬退信 / 发送；软退信率 = 软退信 / 发送。\n- 投诉率 = 投诉 / 可反馈的送达（只有提供反馈环的邮箱计入分母）。\n- 打开率、点击率 = 打开（或点击）过的邮件数 / 送达数，按发送日期归属（当天发出、已送达的邮件）。\n- 告警线：退信 4%、投诉 0.08%（base 栈默认值）；SES 审查线：退信 5%、投诉 0.1%。"
+      }
+    },
+    {
+      "id": 5,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### 看板的限制\n\n- 看板上的告警线固定画默认值；base 栈改了告警阈值时，看板不会跟着变。\n- 退信明细面板显示所选时间范围内最近 500 条；更多、更早的逐封记录去 Athena 查。\n- VDM 的打开 / 点击含机器预取，所以「互动」只用 SES 事件。"
+      }
+    },
+    {
+      "id": 6,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "### 排障入口\n\n- Athena 保存的查询（workgroup 与 base 栈同名）：03 退信明细、04 投诉明细、05 一封邮件的全部事件、06 一个收件人的全部事件。\n- 运维手册：quick/runbook-zh.md（常见退信原因和处理建议）。\n- 每日日报邮件里有同样的异常判断（超阈值或超过自身前 7 天均值 2 倍）。"
+      }
+    }
+  ],
+  "description": "Data: VDM daily exports (all mail, simulator excluded) and SES events via Firehose (configured configuration sets only). Days are UTC."
+}

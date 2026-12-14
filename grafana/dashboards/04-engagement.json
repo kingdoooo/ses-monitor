@@ -1,0 +1,623 @@
+{
+  "title": "ses-monitor 4 · 互动",
+  "uid": "ses-monitor-engagement",
+  "tags": [
+    "ses-monitor",
+    "ses-monitor-tab"
+  ],
+  "timezone": "utc",
+  "time": {
+    "from": "now-28d/d",
+    "to": "now-1d/d"
+  },
+  "refresh": "",
+  "schemaVersion": 39,
+  "editable": true,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "ses-monitor-tab"
+      ],
+      "asDropdown": false,
+      "keepTime": true,
+      "includeVars": true,
+      "title": "ses-monitor"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS",
+        "label": "Athena data source",
+        "type": "datasource",
+        "query": "grafana-athena-datasource"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "## 互动\n**收件人有没有在看？**　数据：SES 事件（仅接入的 configuration set）· 按发送日期"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "打开率（剔除疑似机器）",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338CED"
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT avg(o_human) AS open_rate_human, avg(k_human) AS click_rate_human,\n       (sum(o_raw) - sum(o_human)) / nullif(cast(sum(o_raw) AS double), 0) AS bot_share FROM j",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "open_rate_human"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "点击率（剔除疑似机器）",
+      "gridPos": {
+        "x": 8,
+        "y": 3,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#00A888"
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT avg(o_human) AS open_rate_human, avg(k_human) AS click_rate_human,\n       (sum(o_raw) - sum(o_human)) / nullif(cast(sum(o_raw) AS double), 0) AS bot_share FROM j",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "click_rate_human"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "未检测到真人打开的邮件占比",
+      "gridPos": {
+        "x": 16,
+        "y": 3,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#E76624"
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "graphMode": "none",
+        "textMode": "value",
+        "colorMode": "value",
+        "justifyMode": "center"
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT avg(o_human) AS open_rate_human, avg(k_human) AS click_rate_human,\n       (sum(o_raw) - sum(o_human)) / nullif(cast(sum(o_raw) AS double), 0) AS bot_share FROM j",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "被打开的邮件里，没有一次真人打开（isBotEvent = Unlikely）的比例；没有分类的打开也算在内。",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "bot_share"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "打开率：剔除疑似机器 vs 原始",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_human"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "剔除疑似机器"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "原始（含机器）"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "top"
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT date_parse(send_day, '%Y-%m-%d') AS time, avg(o_human) AS open_rate_human, avg(o_raw) AS open_rate_raw,\n       avg(k_human) AS click_rate_human, avg(k_raw) AS click_rate_raw\nFROM j GROUP BY send_day ORDER BY send_day",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "虚线是同一批邮件不剔除的原始值",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "open_rate_human",
+                "open_rate_raw"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "点击率：剔除疑似机器 vs 原始",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "click_rate_human"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "剔除疑似机器"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "click_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "原始（含机器）"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "click_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "top"
+        }
+      },
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT date_parse(send_day, '%Y-%m-%d') AS time, avg(o_human) AS open_rate_human, avg(o_raw) AS open_rate_raw,\n       avg(k_human) AS click_rate_human, avg(k_raw) AS click_rate_raw\nFROM j GROUP BY send_day ORDER BY send_day",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ],
+      "description": "虚线是同一批邮件不剔除的原始值",
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "time",
+                "click_rate_human",
+                "click_rate_raw"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "按收件域名",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 15,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "domain"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "收件域名"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivered"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "送达数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_human"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "打开率（剔除机器）"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "打开率（原始）"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "click_rate_human"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "点击率（剔除机器）"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_human"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "open_rate_raw"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "click_rate_human"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {},
+      "datasource": {
+        "type": "grafana-athena-datasource",
+        "uid": "${DS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-athena-datasource",
+            "uid": "${DS}"
+          },
+          "rawSQL": "WITH d AS (\n  -- one row per message: a message can have several Delivery events (one per recipient batch)\n  SELECT mail.messageid AS id, min(substr(mail.\"timestamp\", 1, 10)) AS send_day,\n         min_by(coalesce(lower(regexp_extract(element_at(delivery.recipients, 1), '@([^@]+)$', 1)), '(invalid)'), delivery.\"timestamp\") AS domain\n  FROM ses_events\n  -- from the day before: Firehose names an object by its earliest record, so a 00:01 event can sit in the\n  -- previous day's partition\n  WHERE dt BETWEEN date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n               AND date_format(date_add('day', 2, date($__rawTimeTo('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND substr(mail.\"timestamp\", 1, 10) BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')\n    AND eventtype = 'Delivery'\n  GROUP BY mail.messageid),\nev AS (\n  SELECT mail.messageid AS id,\n         max(if(eventtype = 'Open', 1, 0)) AS o_raw,\n         max(if(eventtype = 'Open' AND \"open\".isbotevent = 'Unlikely', 1, 0)) AS o_human,\n         max(if(eventtype = 'Click', 1, 0)) AS k_raw,\n         max(if(eventtype = 'Click' AND click.isbotevent = 'Unlikely', 1, 0)) AS k_human\n  FROM ses_events WHERE dt >= date_format(date_add('day', -1, date($__rawTimeFrom('yyyy-MM-dd'))), '%Y-%m-%d')\n    AND eventtype IN ('Open', 'Click') GROUP BY 1),\nj AS (SELECT d.send_day, d.domain, coalesce(o_raw, 0) AS o_raw, coalesce(o_human, 0) AS o_human,\n             coalesce(k_raw, 0) AS k_raw, coalesce(k_human, 0) AS k_human FROM d LEFT JOIN ev ON ev.id = d.id)\nSELECT domain, count(*) AS delivered, avg(o_human) AS open_rate_human, avg(o_raw) AS open_rate_raw,\n       avg(k_human) AS click_rate_human\nFROM j GROUP BY domain ORDER BY delivered DESC LIMIT 20",
+          "format": 1,
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default",
+            "resultReuseEnabled": false
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "x": 15,
+        "y": 16,
+        "w": 9,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**这些数字怎么看**\n\n- SES 用 1×1 透明图片记录打开：图片被下载就算一次，测的是图片被加载，不是有人看了。\n- 偏高：Apple Mail 隐私保护会在后台预加载图片，邮件一到就算打开；企业安全网关会预扫描邮件和链接。\n- 偏低：有的客户端默认不加载图片；纯文本邮件没有跟踪图片。\n- 「剔除疑似机器」用 SES 事件里的 isBotEvent = Unlikely；虚线是同一批邮件不剔除的原始值。\n- 看趋势和收件域名之间的相对差异，不看绝对值。点击率比打开率可靠，但也会被安全网关的链接扫描抬高。"
+      }
+    }
+  ],
+  "description": "Data: VDM daily exports (all mail, simulator excluded) and SES events via Firehose (configured configuration sets only). Days are UTC."
+}
